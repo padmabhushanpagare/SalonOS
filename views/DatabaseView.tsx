@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
-import { Database, Table, ShieldCheck, Key, FileCode, Copy, Check, Lock, UserCheck, Eye } from 'lucide-react';
+import { Database, Table, ShieldCheck, Key, FileCode, Copy, Check, Lock, UserCheck, Zap, Server, RefreshCw } from 'lucide-react';
 
 export const DatabaseView: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<'strategy' | 'schema' | 'rls'>('strategy');
+  const [activeTab, setActiveTab] = useState<'strategy' | 'schema' | 'rls' | 'redis'>('strategy');
   const [copied, setCopied] = useState(false);
 
   const sqlSchema = `/* 
@@ -245,6 +245,106 @@ FOR ALL USING (
 );
 `;
 
+const redisImplementation = `
+# app/core/cache.py
+import redis
+import json
+from functools import wraps
+from fastapi import HTTPException
+from fastapi.encoders import jsonable_encoder
+
+# Initialize Redis Connection Pool
+redis_pool = redis.ConnectionPool.from_url("redis://localhost:6379", decode_responses=True)
+redis_client = redis.Redis(connection_pool=redis_pool)
+
+class CacheKeys:
+    @staticmethod
+    def dashboard(salon_id: str):
+        return f"salon:{salon_id}:dashboard:stats"
+    
+    @staticmethod
+    def services(salon_id: str):
+        return f"salon:{salon_id}:services:catalog"
+        
+    @staticmethod
+    def staff_perf(salon_id: str, staff_id: str):
+        return f"salon:{salon_id}:staff:{staff_id}:perf"
+
+def cache_response(ttl_seconds: int, key_builder: callable):
+    """
+    Decorator for FastAPI routes.
+    Automatically handles checking and setting Redis cache.
+    """
+    def decorator(func):
+        @wraps(func)
+        async def wrapper(*args, **kwargs):
+            # 1. Context Extraction
+            user = kwargs.get('current_user')
+            salon_id = str(user.salon_id)
+            
+            # 2. Key Generation
+            cache_key = key_builder(salon_id, *args, **kwargs)
+            
+            # 3. Read Strategy
+            cached_data = redis_client.get(cache_key)
+            if cached_data:
+                return json.loads(cached_data)
+            
+            # 4. DB Hit
+            response = await func(*args, **kwargs)
+            
+            # 5. Write Strategy
+            serialized = json.dumps(jsonable_encoder(response))
+            redis_client.setex(cache_key, ttl_seconds, serialized)
+            
+            return response
+        return wrapper
+    return decorator
+
+class DistributedLock:
+    """
+    Prevents race conditions (e.g., 2 staff booking same slot).
+    Uses Redis SETNX pattern (Redlock).
+    """
+    def __init__(self, resource_key: str, ttl_ms=2000):
+        self.lock_key = f"lock:{resource_key}"
+        self.ttl_ms = ttl_ms
+        self.acquired = False
+
+    def __enter__(self):
+        # Try to acquire lock
+        is_locked = redis_client.set(
+            self.lock_key, "LOCKED", 
+            nx=True, 
+            px=self.ttl_ms
+        )
+        if not is_locked:
+            raise HTTPException(409, "Resource is currently busy. Please retry.")
+        self.acquired = True
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        if self.acquired:
+            redis_client.delete(self.lock_key)
+
+# --- USAGE IN ROUTER ---
+
+@router.get("/services")
+@cache_response(ttl_seconds=86400, key_builder=lambda sid, **kw: CacheKeys.services(sid))
+async def get_services(current_user: User = Depends(get_current_user)):
+    return db.query(Service).filter_by(salon_id=current_user.salon_id).all()
+
+@router.post("/appointments")
+async def create_booking(data: BookingData):
+    # Lock the specific resource (Staff) for the time slot
+    lock_key = f"{data.staff_id}:{data.start_time}"
+    
+    with DistributedLock(lock_key):
+        # Safe to check DB and book now
+        check_availability(data)
+        return create_appointment(data)
+`;
+
 const jwtStructure = `{
   "sub": "d7b... (User UUID)",
   "email": "owner@glamsalon.com",
@@ -271,31 +371,38 @@ const jwtStructure = `{
         <div>
            <h2 className="text-2xl font-bold text-slate-800 flex items-center gap-3">
             <Database className="text-blue-600" />
-            Database Design
+            Data Layer
           </h2>
-           <p className="text-slate-500 text-sm mt-1">PostgreSQL Strategy & Schema</p>
+           <p className="text-slate-500 text-sm mt-1">PostgreSQL Schema, RLS Security & Redis Caching</p>
         </div>
        
-        <div className="flex bg-slate-200 p-1 rounded-lg self-start">
+        <div className="flex bg-slate-200 p-1 rounded-lg self-start overflow-x-auto max-w-full">
             <button
                 onClick={() => setActiveTab('strategy')}
-                className={`px-4 py-2 rounded-md text-sm font-medium transition-all ${activeTab === 'strategy' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
+                className={`px-4 py-2 rounded-md text-sm font-medium transition-all whitespace-nowrap ${activeTab === 'strategy' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
             >
                 Isolation Strategy
             </button>
             <button
                 onClick={() => setActiveTab('schema')}
-                className={`px-4 py-2 rounded-md text-sm font-medium transition-all flex items-center gap-2 ${activeTab === 'schema' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
+                className={`px-4 py-2 rounded-md text-sm font-medium transition-all flex items-center gap-2 whitespace-nowrap ${activeTab === 'schema' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
             >
                 <FileCode size={16} />
                 Schema
             </button>
             <button
                 onClick={() => setActiveTab('rls')}
-                className={`px-4 py-2 rounded-md text-sm font-medium transition-all flex items-center gap-2 ${activeTab === 'rls' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
+                className={`px-4 py-2 rounded-md text-sm font-medium transition-all flex items-center gap-2 whitespace-nowrap ${activeTab === 'rls' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
             >
                 <ShieldCheck size={16} />
                 Security & RLS
+            </button>
+            <button
+                onClick={() => setActiveTab('redis')}
+                className={`px-4 py-2 rounded-md text-sm font-medium transition-all flex items-center gap-2 whitespace-nowrap ${activeTab === 'redis' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
+            >
+                <Zap size={16} />
+                Redis & Caching
             </button>
         </div>
       </div>
@@ -486,6 +593,80 @@ WHERE salon_id = '123-abc-...' -- Injected automatically`}
                 <div className="flex-1 overflow-auto p-6">
                     <pre className="font-mono text-xs md:text-sm text-yellow-100/90 leading-relaxed">
                         {rlsPolicies}
+                    </pre>
+                </div>
+            </div>
+        </div>
+      )}
+
+      {activeTab === 'redis' && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 h-full animate-in slide-in-from-right-4 fade-in duration-300">
+             {/* Left: Design & Strategy */}
+             <div className="lg:col-span-1 space-y-6">
+                 <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+                    <h3 className="font-bold text-slate-800 mb-4 flex items-center gap-2">
+                        <Zap className="text-amber-500" size={20} />
+                        Cache Hierarchy
+                    </h3>
+                    <p className="text-sm text-slate-600 mb-4">
+                        Multi-tenant caching requires namespaced keys to prevent data leaks between salons.
+                    </p>
+                    <div className="space-y-4">
+                        <div className="bg-slate-50 p-3 rounded-lg border border-slate-200">
+                             <div className="flex justify-between items-center mb-1">
+                                <h4 className="font-bold text-slate-700 text-xs uppercase">1. Dashboard KPIs</h4>
+                                <span className="text-[10px] bg-green-100 text-green-700 px-1.5 rounded">TTL: 5m</span>
+                             </div>
+                             <code className="text-xs text-slate-500 block mb-1">salon:{'{id}'}:dashboard:stats</code>
+                             <p className="text-[10px] text-slate-400">Invalidate on: Invoice Paid</p>
+                        </div>
+                        <div className="bg-slate-50 p-3 rounded-lg border border-slate-200">
+                             <div className="flex justify-between items-center mb-1">
+                                <h4 className="font-bold text-slate-700 text-xs uppercase">2. Service Catalog</h4>
+                                <span className="text-[10px] bg-blue-100 text-blue-700 px-1.5 rounded">TTL: 24h</span>
+                             </div>
+                             <code className="text-xs text-slate-500 block mb-1">salon:{'{id}'}:services:catalog</code>
+                             <p className="text-[10px] text-slate-400">Invalidate on: Service Update</p>
+                        </div>
+                        <div className="bg-slate-50 p-3 rounded-lg border border-slate-200">
+                             <div className="flex justify-between items-center mb-1">
+                                <h4 className="font-bold text-slate-700 text-xs uppercase">3. Distributed Lock</h4>
+                                <span className="text-[10px] bg-red-100 text-red-700 px-1.5 rounded">TTL: 2s</span>
+                             </div>
+                             <code className="text-xs text-slate-500 block mb-1">lock:{'{resource_id}'}</code>
+                             <p className="text-[10px] text-slate-400">Prevents double-booking race conditions.</p>
+                        </div>
+                    </div>
+                </div>
+
+                 <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+                    <h3 className="font-bold text-slate-800 mb-2 flex items-center gap-2">
+                        <RefreshCw className="text-blue-500" size={18} />
+                        Invalidation Strategy
+                    </h3>
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                        We use a <strong>Write-Through</strong> strategy for critical data (update DB & Cache simultaneously) and <strong>TTL-based</strong> expiry for analytics.
+                        <br/><br/>
+                        For Service Catalog, we use <strong>Event-Based Invalidation</strong>. When `POST /services` succeeds, we delete the specific Redis key.
+                    </p>
+                </div>
+             </div>
+
+             {/* Right: Code Implementation */}
+             <div className="lg:col-span-2 bg-slate-900 rounded-xl border border-slate-800 overflow-hidden flex flex-col shadow-xl">
+                <div className="bg-slate-950 p-3 border-b border-slate-800 flex justify-between items-center">
+                    <span className="text-xs font-mono text-slate-400 pl-2">redis_middleware.py</span>
+                    <button 
+                        onClick={() => copyToClipboard(redisImplementation)}
+                        className="flex items-center gap-2 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 rounded text-xs text-white transition-colors border border-slate-700"
+                    >
+                        {copied ? <Check size={14} className="text-green-400" /> : <Copy size={14} />}
+                        {copied ? 'Copied' : 'Copy Code'}
+                    </button>
+                </div>
+                <div className="flex-1 overflow-auto p-6">
+                    <pre className="font-mono text-xs md:text-sm text-red-100 leading-relaxed">
+                        {redisImplementation}
                     </pre>
                 </div>
             </div>
