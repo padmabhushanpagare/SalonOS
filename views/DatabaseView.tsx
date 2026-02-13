@@ -1,54 +1,245 @@
-import React from 'react';
-import { Database, Table, ShieldCheck, Key } from 'lucide-react';
+import React, { useState } from 'react';
+import { Database, Table, ShieldCheck, Key, FileCode, Copy, Check } from 'lucide-react';
 
 export const DatabaseView: React.FC = () => {
+  const [activeTab, setActiveTab] = useState<'strategy' | 'schema'>('strategy');
+  const [copied, setCopied] = useState(false);
+
+  const sqlSchema = `/* 
+  SALON OS - PRODUCTION DATABASE SCHEMA 
+  PostgreSQL 15+ (Supabase)
+  
+  Conventions:
+  - UUIDs for all primary keys
+  - TIMESTAMPTZ for all dates (timezone aware)
+  - Soft Deletes (deleted_at) for critical data
+  - RLS Policies using 'salon_id'
+*/
+
+-- EXTENSIONS
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+
+-- 1. TENANTS (Salons)
+-- The root entity. All other tables reference this for isolation.
+CREATE TABLE salons (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    name VARCHAR(255) NOT NULL,
+    subscription_plan VARCHAR(50) DEFAULT 'basic', -- basic, pro, enterprise
+    gstin VARCHAR(15), -- India GST Number
+    is_active BOOLEAN DEFAULT true,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW(),
+    deleted_at TIMESTAMPTZ
+);
+
+-- 2. BRANCHES
+-- Multi-branch support.
+CREATE TABLE branches (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    salon_id UUID REFERENCES salons(id) ON DELETE CASCADE NOT NULL,
+    name VARCHAR(255) NOT NULL,
+    address TEXT,
+    city VARCHAR(100),
+    phone VARCHAR(20),
+    is_main_branch BOOLEAN DEFAULT false,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    deleted_at TIMESTAMPTZ
+);
+CREATE INDEX idx_branches_salon ON branches(salon_id);
+
+-- 3. USERS (Staff/RBAC)
+-- Links to Supabase Auth.
+CREATE TABLE profiles (
+    id UUID PRIMARY KEY REFERENCES auth.users(id),
+    salon_id UUID REFERENCES salons(id) NOT NULL,
+    branch_id UUID REFERENCES branches(id), -- Nullable (Owner sees all)
+    full_name VARCHAR(255) NOT NULL,
+    role VARCHAR(50) CHECK (role IN ('owner', 'manager', 'stylist', 'staff')),
+    commission_pct DECIMAL(5,2) DEFAULT 0.00,
+    phone VARCHAR(15),
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    deleted_at TIMESTAMPTZ
+);
+CREATE INDEX idx_profiles_salon ON profiles(salon_id);
+
+-- 4. CUSTOMERS (CRM)
+CREATE TABLE customers (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    salon_id UUID REFERENCES salons(id) NOT NULL,
+    full_name VARCHAR(255) NOT NULL,
+    phone VARCHAR(15) NOT NULL,
+    email VARCHAR(255),
+    loyalty_points INTEGER DEFAULT 0,
+    notes TEXT,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW(),
+    UNIQUE(salon_id, phone) -- Prevent duplicate customers per salon
+);
+CREATE INDEX idx_customers_search ON customers(salon_id, phone);
+
+-- 5. SERVICES
+CREATE TABLE services (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    salon_id UUID REFERENCES salons(id) NOT NULL,
+    name VARCHAR(255) NOT NULL,
+    category VARCHAR(100),
+    duration_mins INTEGER NOT NULL,
+    price DECIMAL(10,2) NOT NULL,
+    gst_rate DECIMAL(5,2) DEFAULT 18.00,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    deleted_at TIMESTAMPTZ
+);
+
+-- 6. APPOINTMENTS
+CREATE TABLE appointments (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    salon_id UUID REFERENCES salons(id) NOT NULL,
+    branch_id UUID REFERENCES branches(id) NOT NULL,
+    customer_id UUID REFERENCES customers(id) NOT NULL,
+    start_time TIMESTAMPTZ NOT NULL,
+    end_time TIMESTAMPTZ NOT NULL,
+    status VARCHAR(50) CHECK (status IN ('scheduled', 'confirmed', 'completed', 'cancelled', 'no_show')),
+    notes TEXT,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX idx_appt_range ON appointments(salon_id, start_time, end_time);
+
+-- 7. APPOINTMENT ITEMS (Junction)
+CREATE TABLE appointment_services (
+    appointment_id UUID REFERENCES appointments(id) ON DELETE CASCADE,
+    service_id UUID REFERENCES services(id),
+    staff_id UUID REFERENCES profiles(id),
+    price_at_booking DECIMAL(10,2) NOT NULL, -- Snapshot price
+    commission_amount DECIMAL(10,2) DEFAULT 0.00,
+    PRIMARY KEY (appointment_id, service_id)
+);
+
+-- 8. INVENTORY: VENDORS & PRODUCTS
+CREATE TABLE vendors (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    salon_id UUID REFERENCES salons(id) NOT NULL,
+    name VARCHAR(255) NOT NULL,
+    contact_phone VARCHAR(20),
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE products (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    salon_id UUID REFERENCES salons(id) NOT NULL,
+    vendor_id UUID REFERENCES vendors(id),
+    name VARCHAR(255) NOT NULL,
+    sku VARCHAR(50),
+    stock_qty INTEGER DEFAULT 0,
+    alert_threshold INTEGER DEFAULT 5,
+    cost_price DECIMAL(10,2),
+    selling_price DECIMAL(10,2),
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- 9. INVOICES
+CREATE TABLE invoices (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    salon_id UUID REFERENCES salons(id) NOT NULL,
+    appointment_id UUID REFERENCES appointments(id),
+    total_amount DECIMAL(10,2) NOT NULL,
+    gst_amount DECIMAL(10,2) NOT NULL,
+    payment_mode VARCHAR(20) DEFAULT 'cash',
+    generated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- 10. AUDIT LOGS
+CREATE TABLE audit_logs (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    salon_id UUID REFERENCES salons(id),
+    user_id UUID REFERENCES profiles(id),
+    action VARCHAR(255) NOT NULL,
+    table_name VARCHAR(50),
+    record_id UUID,
+    timestamp TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- RLS ENFORCEMENT EXAMPLE
+ALTER TABLE appointments ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "Salon Isolation" ON appointments
+    USING (salon_id = (auth.jwt() ->> 'salon_id')::uuid);
+`;
+
+  const copyToClipboard = () => {
+    navigator.clipboard.writeText(sqlSchema);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
   return (
-    <div className="space-y-8 animate-fade-in pb-10">
-      <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
-        <h2 className="text-2xl font-bold text-slate-800 mb-6 flex items-center gap-3">
-          <Database className="text-blue-600" />
-          Database Isolation Strategy: "Pool & Discriminator"
-        </h2>
-        
-        <p className="text-slate-600 mb-6">
-          For 1,000+ SMB tenants, the most cost-effective and manageable strategy on PostgreSQL (Supabase) is a 
-          <strong> Shared Database, Shared Schema</strong> approach using a Discriminator Column (`tenant_id`) enforced by Row Level Security (RLS).
-        </p>
+    <div className="space-y-6 animate-fade-in pb-10 h-full flex flex-col">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div>
+           <h2 className="text-2xl font-bold text-slate-800 flex items-center gap-3">
+            <Database className="text-blue-600" />
+            Database Design
+          </h2>
+           <p className="text-slate-500 text-sm mt-1">PostgreSQL Strategy & Schema</p>
+        </div>
+       
+        <div className="flex bg-slate-200 p-1 rounded-lg self-start">
+            <button
+                onClick={() => setActiveTab('strategy')}
+                className={`px-4 py-2 rounded-md text-sm font-medium transition-all ${activeTab === 'strategy' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
+            >
+                Isolation Strategy
+            </button>
+            <button
+                onClick={() => setActiveTab('schema')}
+                className={`px-4 py-2 rounded-md text-sm font-medium transition-all flex items-center gap-2 ${activeTab === 'schema' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
+            >
+                <FileCode size={16} />
+                Schema Definition
+            </button>
+        </div>
+      </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-            {/* Strategy Comparison */}
-            <div className="bg-slate-50 rounded-lg p-5 border border-slate-200">
-                <h3 className="font-bold text-slate-700 mb-4">Why this strategy?</h3>
-                <div className="space-y-4">
-                     <div className="flex items-start gap-3">
-                        <div className="mt-1 min-w-[20px] h-5 rounded-full bg-green-100 flex items-center justify-center text-green-700 text-xs font-bold">1</div>
-                        <div>
-                            <span className="font-semibold text-slate-800">Connection Management</span>
-                            <p className="text-sm text-slate-600">Postgres connections are expensive. 1000 DBs would require massive pooling resources. Shared DB uses a single efficient pool.</p>
-                        </div>
-                    </div>
-                     <div className="flex items-start gap-3">
-                        <div className="mt-1 min-w-[20px] h-5 rounded-full bg-green-100 flex items-center justify-center text-green-700 text-xs font-bold">2</div>
-                        <div>
-                            <span className="font-semibold text-slate-800">Migration Complexity</span>
-                            <p className="text-sm text-slate-600">Running migrations on 1 DB is atomic and fast. Running them on 1000 DBs is a DevOps nightmare prone to partial failures.</p>
-                        </div>
-                    </div>
-                    <div className="flex items-start gap-3">
-                        <div className="mt-1 min-w-[20px] h-5 rounded-full bg-green-100 flex items-center justify-center text-green-700 text-xs font-bold">3</div>
-                        <div>
-                            <span className="font-semibold text-slate-800">Supabase Native RLS</span>
-                            <p className="text-sm text-slate-600">Supabase Auth generates a JWT containing the user's `tenant_id`. Postgres policies automatically filter every query based on this token claim. Zero application-layer leakage risk.</p>
-                        </div>
-                    </div>
-                </div>
-            </div>
+      {activeTab === 'strategy' && (
+        <div className="space-y-8 animate-in slide-in-from-right-4 fade-in duration-300">
+            <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
+                <h3 className="font-bold text-slate-800 mb-6 flex items-center gap-2">
+                    <ShieldCheck className="text-green-600" size={20} />
+                    Isolation Strategy: "Pool & Discriminator"
+                </h3>
+                
+                <p className="text-slate-600 mb-6">
+                For 1,000+ SMB tenants, the most cost-effective and manageable strategy on PostgreSQL (Supabase) is a 
+                <strong> Shared Database, Shared Schema</strong> approach using a Discriminator Column (`salon_id`) enforced by Row Level Security (RLS).
+                </p>
 
-            {/* Technical Implementation */}
-            <div className="bg-slate-900 rounded-lg p-5 border border-slate-800 text-slate-300 font-mono text-xs overflow-x-auto">
-                <h3 className="font-bold text-white mb-4 font-sans">RLS Implementation (SQL)</h3>
-<pre className="language-sql text-green-400">
-{`-- 1. Enable RLS on Table
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+                    {/* Strategy Comparison */}
+                    <div className="bg-slate-50 rounded-lg p-5 border border-slate-200">
+                        <h4 className="font-bold text-slate-700 mb-4">Why this strategy?</h4>
+                        <div className="space-y-4">
+                            <div className="flex items-start gap-3">
+                                <div className="mt-1 min-w-[20px] h-5 rounded-full bg-green-100 flex items-center justify-center text-green-700 text-xs font-bold">1</div>
+                                <div>
+                                    <span className="font-semibold text-slate-800">Connection Management</span>
+                                    <p className="text-sm text-slate-600">Postgres connections are expensive. 1000 DBs would require massive pooling resources. Shared DB uses a single efficient pool.</p>
+                                </div>
+                            </div>
+                            <div className="flex items-start gap-3">
+                                <div className="mt-1 min-w-[20px] h-5 rounded-full bg-green-100 flex items-center justify-center text-green-700 text-xs font-bold">2</div>
+                                <div>
+                                    <span className="font-semibold text-slate-800">Supabase Native RLS</span>
+                                    <p className="text-sm text-slate-600">Supabase Auth generates a JWT containing the user's `salon_id`. Postgres policies automatically filter every query based on this token claim.</p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* Technical Implementation */}
+                    <div className="bg-slate-900 rounded-lg p-5 border border-slate-800 text-slate-300 font-mono text-xs overflow-x-auto">
+                        <h4 className="font-bold text-white mb-4 font-sans">RLS Implementation (SQL)</h4>
+        <pre className="language-sql text-green-400">
+        {`-- 1. Enable RLS on Table
 ALTER TABLE appointments ENABLE ROW LEVEL SECURITY;
 
 -- 2. Define Policy
@@ -56,7 +247,7 @@ CREATE POLICY "Tenant Isolation"
 ON appointments
 FOR ALL
 USING (
-  tenant_id = (auth.jwt() ->> 'tenant_id')::uuid
+salon_id = (auth.jwt() ->> 'salon_id')::uuid
 );
 
 -- 3. Application Query
@@ -65,54 +256,76 @@ SELECT * FROM appointments;
 
 -- Postgres executes:
 SELECT * FROM appointments 
-WHERE tenant_id = '123-abc-...' -- Injected automatically`}
-</pre>
+WHERE salon_id = '123-abc-...' -- Injected automatically`}
+        </pre>
+                    </div>
+                </div>
             </div>
-        </div>
-      </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        <div className="bg-white p-5 rounded-xl border border-slate-200">
-            <div className="flex items-center gap-2 mb-3 text-indigo-600">
-                <Table size={20} />
-                <h3 className="font-bold text-slate-800">Schema Design</h3>
-            </div>
-            <p className="text-sm text-slate-600 mb-2">
-                <strong>public</strong> schema for core tables (users, tenants, bookings).
-            </p>
-            <p className="text-sm text-slate-600">
-                <strong>analytics</strong> schema for aggregated reports (materialized views), refreshed via cron.
-            </p>
-        </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                <div className="bg-white p-5 rounded-xl border border-slate-200">
+                    <div className="flex items-center gap-2 mb-3 text-indigo-600">
+                        <Table size={20} />
+                        <h3 className="font-bold text-slate-800">Schema Design</h3>
+                    </div>
+                    <p className="text-sm text-slate-600 mb-2">
+                        <strong>public</strong> schema for core tables (users, tenants, bookings).
+                    </p>
+                    <p className="text-sm text-slate-600">
+                        <strong>analytics</strong> schema for aggregated reports (materialized views), refreshed via cron.
+                    </p>
+                </div>
 
-        <div className="bg-white p-5 rounded-xl border border-slate-200">
-            <div className="flex items-center gap-2 mb-3 text-emerald-600">
-                <Key size={20} />
-                <h3 className="font-bold text-slate-800">Multi-Branch</h3>
-            </div>
-             <p className="text-sm text-slate-600">
-                Hierarchical Model: <br/>
-                <code>Tenant (Organization)</code> <br/>
-                └── <code>Branch (Location)</code>
-            </p>
-             <p className="text-sm text-slate-600 mt-2">
-                Roles allow access to specific Branch IDs or all Branches (Admin).
-            </p>
-        </div>
+                <div className="bg-white p-5 rounded-xl border border-slate-200">
+                    <div className="flex items-center gap-2 mb-3 text-emerald-600">
+                        <Key size={20} />
+                        <h3 className="font-bold text-slate-800">Multi-Branch</h3>
+                    </div>
+                    <p className="text-sm text-slate-600">
+                        Hierarchical Model: <br/>
+                        <code>Salon (Tenant)</code> <br/>
+                        └── <code>Branch (Location)</code>
+                    </p>
+                    <p className="text-sm text-slate-600 mt-2">
+                        Roles allow access to specific Branch IDs or all Branches (Admin).
+                    </p>
+                </div>
 
-        <div className="bg-white p-5 rounded-xl border border-slate-200">
-            <div className="flex items-center gap-2 mb-3 text-red-600">
-                <ShieldCheck size={20} />
-                <h3 className="font-bold text-slate-800">Data Safety</h3>
+                <div className="bg-white p-5 rounded-xl border border-slate-200">
+                    <div className="flex items-center gap-2 mb-3 text-red-600">
+                        <ShieldCheck size={20} />
+                        <h3 className="font-bold text-slate-800">Data Safety</h3>
+                    </div>
+                    <p className="text-sm text-slate-600 mb-2">
+                        <strong>Point-in-Time Recovery (PITR)</strong> enabled for the whole cluster.
+                    </p>
+                    <p className="text-sm text-slate-600">
+                        <strong>Soft Deletes</strong> on all critical tables to prevent accidental data loss by users.
+                    </p>
+                </div>
             </div>
-            <p className="text-sm text-slate-600 mb-2">
-                <strong>Point-in-Time Recovery (PITR)</strong> enabled for the whole cluster.
-            </p>
-            <p className="text-sm text-slate-600">
-                <strong>Soft Deletes</strong> on all critical tables to prevent accidental data loss by users.
-            </p>
         </div>
-      </div>
+      )}
+
+      {activeTab === 'schema' && (
+         <div className="flex-1 bg-slate-900 rounded-xl border border-slate-800 overflow-hidden flex flex-col animate-in slide-in-from-right-4 fade-in duration-300 shadow-2xl">
+            <div className="bg-slate-950 p-3 border-b border-slate-800 flex justify-between items-center">
+                <span className="text-xs font-mono text-slate-400 pl-2">schema.sql</span>
+                <button 
+                    onClick={copyToClipboard}
+                    className="flex items-center gap-2 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 rounded text-xs text-white transition-colors border border-slate-700"
+                >
+                    {copied ? <Check size={14} className="text-green-400" /> : <Copy size={14} />}
+                    {copied ? 'Copied' : 'Copy SQL'}
+                </button>
+            </div>
+            <div className="flex-1 overflow-auto p-6">
+                <pre className="font-mono text-xs md:text-sm text-blue-100 leading-relaxed">
+                    {sqlSchema}
+                </pre>
+            </div>
+         </div>
+      )}
     </div>
   );
 };
