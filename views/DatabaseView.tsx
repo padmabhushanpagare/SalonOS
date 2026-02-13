@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
-import { Database, Table, ShieldCheck, Key, FileCode, Copy, Check } from 'lucide-react';
+import { Database, Table, ShieldCheck, Key, FileCode, Copy, Check, Lock, UserCheck, Eye } from 'lucide-react';
 
 export const DatabaseView: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<'strategy' | 'schema'>('strategy');
+  const [activeTab, setActiveTab] = useState<'strategy' | 'schema' | 'rls'>('strategy');
   const [copied, setCopied] = useState(false);
 
   const sqlSchema = `/* 
@@ -166,8 +166,101 @@ CREATE POLICY "Salon Isolation" ON appointments
     USING (salon_id = (auth.jwt() ->> 'salon_id')::uuid);
 `;
 
-  const copyToClipboard = () => {
-    navigator.clipboard.writeText(sqlSchema);
+  const rlsPolicies = `/*
+  SUPABASE ROW LEVEL SECURITY (RLS) POLICIES
+  
+  Authentication Context:
+  - auth.uid() : Current User ID
+  - auth.jwt() : JSON Web Token containing custom claims
+*/
+
+-- 1. HELPER FUNCTION
+-- Extracts salon_id from JWT for cleaner policies
+CREATE OR REPLACE FUNCTION auth.salon_id() RETURNS uuid AS $$
+  SELECT (auth.jwt() -> 'app_metadata' ->> 'salon_id')::uuid;
+$$ LANGUAGE sql STABLE;
+
+-- Extracts role from JWT
+CREATE OR REPLACE FUNCTION auth.role() RETURNS text AS $$
+  SELECT (auth.jwt() -> 'app_metadata' ->> 'role');
+$$ LANGUAGE sql STABLE;
+
+
+-- 2. TENANT ISOLATION (Base Rule)
+-- Applied to: customers, services, products, vendors
+ALTER TABLE customers ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "Tenant Isolation: View" ON customers
+FOR SELECT USING ( salon_id = auth.salon_id() );
+
+CREATE POLICY "Tenant Isolation: Modify" ON customers
+FOR ALL USING ( salon_id = auth.salon_id() );
+
+
+-- 3. ROLE-BASED ACCESS: APPOINTMENTS
+-- Goal: Owners/Managers see all. Staff see only their assignments.
+ALTER TABLE appointments ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "RBAC: Appointments Select" ON appointments
+FOR SELECT
+USING (
+  salon_id = auth.salon_id()
+  AND (
+    -- Condition 1: High level roles see all
+    auth.role() IN ('owner', 'manager')
+    OR
+    -- Condition 2: Staff see their own jobs
+    (auth.role() = 'staff' AND EXISTS (
+      SELECT 1 FROM appointment_services aps 
+      WHERE aps.appointment_id = id 
+      AND aps.staff_id = auth.uid()
+    ))
+  )
+);
+
+
+-- 4. STAFF PROFILES
+-- Everyone can see colleagues in same salon.
+-- Only Owners can edit profiles (salary, commission).
+ALTER TABLE profiles ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "View Colleagues" ON profiles
+FOR SELECT USING ( salon_id = auth.salon_id() );
+
+CREATE POLICY "Owner Manage Profiles" ON profiles
+FOR ALL USING ( 
+  salon_id = auth.salon_id() 
+  AND auth.role() = 'owner' 
+);
+
+
+-- 5. BILLING/INVOICES
+-- Sensitive data: Only Owner and Manager.
+ALTER TABLE invoices ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "Restricted Financials" ON invoices
+FOR ALL USING (
+  salon_id = auth.salon_id()
+  AND auth.role() IN ('owner', 'manager')
+);
+`;
+
+const jwtStructure = `{
+  "sub": "d7b... (User UUID)",
+  "email": "owner@glamsalon.com",
+  "app_metadata": {
+    "provider": "email",
+    "salon_id": "a1b2... (Tenant UUID)",
+    "role": "owner",
+    "branch_id": null
+  },
+  "user_metadata": {
+    "full_name": "Jane Doe"
+  }
+}`;
+
+  const copyToClipboard = (text: string) => {
+    navigator.clipboard.writeText(text);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
@@ -195,7 +288,14 @@ CREATE POLICY "Salon Isolation" ON appointments
                 className={`px-4 py-2 rounded-md text-sm font-medium transition-all flex items-center gap-2 ${activeTab === 'schema' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
             >
                 <FileCode size={16} />
-                Schema Definition
+                Schema
+            </button>
+            <button
+                onClick={() => setActiveTab('rls')}
+                className={`px-4 py-2 rounded-md text-sm font-medium transition-all flex items-center gap-2 ${activeTab === 'rls' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
+            >
+                <ShieldCheck size={16} />
+                Security & RLS
             </button>
         </div>
       </div>
@@ -312,7 +412,7 @@ WHERE salon_id = '123-abc-...' -- Injected automatically`}
             <div className="bg-slate-950 p-3 border-b border-slate-800 flex justify-between items-center">
                 <span className="text-xs font-mono text-slate-400 pl-2">schema.sql</span>
                 <button 
-                    onClick={copyToClipboard}
+                    onClick={() => copyToClipboard(sqlSchema)}
                     className="flex items-center gap-2 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 rounded text-xs text-white transition-colors border border-slate-700"
                 >
                     {copied ? <Check size={14} className="text-green-400" /> : <Copy size={14} />}
@@ -325,6 +425,71 @@ WHERE salon_id = '123-abc-...' -- Injected automatically`}
                 </pre>
             </div>
          </div>
+      )}
+
+      {activeTab === 'rls' && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 h-full animate-in slide-in-from-right-4 fade-in duration-300">
+            {/* Left Col: Explanations */}
+            <div className="lg:col-span-1 space-y-6">
+                <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+                    <div className="flex items-center gap-2 mb-3 text-blue-600">
+                        <Lock size={20} />
+                        <h3 className="font-bold text-slate-800">Authentication Context</h3>
+                    </div>
+                    <p className="text-sm text-slate-600 mb-4">
+                        Supabase Auth injects a JWT into every Postgres request. We use custom claims in <code className="bg-slate-100 px-1 py-0.5 rounded text-slate-800">app_metadata</code> to avoid database lookups for permission checks.
+                    </p>
+                    <div className="bg-slate-900 p-4 rounded-lg border border-slate-800">
+                         <div className="flex justify-between items-center mb-2">
+                             <span className="text-xs font-bold text-slate-400">JWT Payload (Example)</span>
+                         </div>
+                         <pre className="font-mono text-[10px] text-green-300 whitespace-pre-wrap leading-relaxed">
+                            {jwtStructure}
+                         </pre>
+                    </div>
+                </div>
+
+                <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+                    <div className="flex items-center gap-2 mb-3 text-purple-600">
+                        <UserCheck size={20} />
+                        <h3 className="font-bold text-slate-800">Role Hierarchy</h3>
+                    </div>
+                     <ul className="space-y-3">
+                        <li className="flex items-center gap-3 text-sm">
+                             <span className="w-16 font-bold text-slate-700 text-xs uppercase bg-slate-100 py-1 px-2 rounded text-center">Owner</span>
+                             <span className="text-slate-600">Full Access (Billing, Staff, All Data)</span>
+                        </li>
+                        <li className="flex items-center gap-3 text-sm">
+                             <span className="w-16 font-bold text-slate-700 text-xs uppercase bg-slate-100 py-1 px-2 rounded text-center">Manager</span>
+                             <span className="text-slate-600">Operational Access (No Billing)</span>
+                        </li>
+                        <li className="flex items-center gap-3 text-sm">
+                             <span className="w-16 font-bold text-slate-700 text-xs uppercase bg-slate-100 py-1 px-2 rounded text-center">Staff</span>
+                             <span className="text-slate-600">Assigned Appointments Only</span>
+                        </li>
+                     </ul>
+                </div>
+            </div>
+
+            {/* Right Col: Code */}
+             <div className="lg:col-span-2 bg-slate-900 rounded-xl border border-slate-800 overflow-hidden flex flex-col shadow-xl">
+                <div className="bg-slate-950 p-3 border-b border-slate-800 flex justify-between items-center">
+                    <span className="text-xs font-mono text-slate-400 pl-2">policies.sql</span>
+                    <button 
+                        onClick={() => copyToClipboard(rlsPolicies)}
+                        className="flex items-center gap-2 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 rounded text-xs text-white transition-colors border border-slate-700"
+                    >
+                        {copied ? <Check size={14} className="text-green-400" /> : <Copy size={14} />}
+                        {copied ? 'Copied' : 'Copy Policies'}
+                    </button>
+                </div>
+                <div className="flex-1 overflow-auto p-6">
+                    <pre className="font-mono text-xs md:text-sm text-yellow-100/90 leading-relaxed">
+                        {rlsPolicies}
+                    </pre>
+                </div>
+            </div>
+        </div>
       )}
     </div>
   );
