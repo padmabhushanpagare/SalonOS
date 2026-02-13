@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
-import { ReceiptIndianRupee, Calculator, CreditCard, Percent, FileText, Check, Copy } from 'lucide-react';
+import { ReceiptIndianRupee, Calculator, CreditCard, Percent, FileText, Check, Copy, ShieldCheck, RefreshCw, Server, Lock } from 'lucide-react';
 
 export const BillingView: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<'gst' | 'payments' | 'commissions'>('gst');
+  const [activeTab, setActiveTab] = useState<'gst' | 'razorpay' | 'commissions'>('gst');
   const [copied, setCopied] = useState(false);
 
   const gstLogic = `
@@ -51,53 +51,161 @@ def calculate_invoice_totals(items, gst_enabled=True):
     }
 `;
 
-const paymentWebhook = `
-# Razorpay Webhook Handler (FastAPI)
-# Handles async payment confirmation
+const razorpayServiceCode = `
+# ---------------------------------------------------------
+# 1. SERVICE LAYER (app/modules/billing/razorpay_service.py)
+# ---------------------------------------------------------
+import razorpay
+import hmac
+import hashlib
+from fastapi import HTTPException
+from app.core.config import settings
 
-@router.post("/webhooks/razorpay")
-async def razorpay_webhook(request: Request):
-    # 1. Verify Signature (Security Critical)
+# Initialize Client
+client = razorpay.Client(auth=(settings.RAZORPAY_KEY, settings.RAZORPAY_SECRET))
+
+class PaymentService:
+    @staticmethod
+    def create_order(amount_rupees: float, receipt_id: str, notes: dict):
+        """
+        Creates a Razorpay Order.
+        Input amount is in Rupees, converted to Paise.
+        """
+        try:
+            order_data = {
+                "amount": int(amount_rupees * 100), # Convert to paise
+                "currency": "INR",
+                "receipt": receipt_id,
+                "notes": notes,
+                "payment_capture": 1 # Auto capture
+            }
+            return client.order.create(data=order_data)
+        except Exception as e:
+            # Log error to Sentry
+            raise HTTPException(status_code=500, detail="Payment Gateway Error")
+
+    @staticmethod
+    def verify_webhook_signature(body: bytes, signature: str) -> bool:
+        """
+        Manual HMAC-SHA256 verification to ensure request comes from Razorpay.
+        """
+        if not signature:
+            return False
+            
+        secret = settings.RAZORPAY_WEBHOOK_SECRET.encode('utf-8')
+        generated_signature = hmac.new(
+            secret, 
+            body, 
+            hashlib.sha256
+        ).hexdigest()
+        
+        return hmac.compare_digest(generated_signature, signature)
+
+    @staticmethod
+    def process_refund(payment_id: str, amount_rupees: float = None):
+        """
+        Refunds full or partial amount.
+        """
+        data = {"payment_id": payment_id}
+        if amount_rupees:
+            data["amount"] = int(amount_rupees * 100)
+            
+        return client.payment.refund(payment_id, data)
+`;
+
+const razorpayRouterCode = `
+# ---------------------------------------------------------
+# 2. API ROUTER (app/api/v1/endpoints/payments.py)
+# ---------------------------------------------------------
+
+@router.post("/orders", status_code=201)
+def create_payment_order(
+    invoice_id: UUID, 
+    db: Session = Depends(get_db)
+):
+    invoice = db.query(Invoice).filter(Invoice.id == invoice_id).first()
+    if not invoice:
+        raise HTTPException(404, "Invoice not found")
+        
+    # Idempotency: Return existing order if pending
+    if invoice.razorpay_order_id and invoice.status == 'pending':
+        return {"order_id": invoice.razorpay_order_id}
+
+    # Create new order
+    order = PaymentService.create_order(
+        amount_rupees=invoice.balance_amount,
+        receipt_id=str(invoice.id),
+        notes={"salon_id": str(invoice.salon_id)}
+    )
+    
+    # Save mapping to DB
+    invoice.razorpay_order_id = order['id']
+    db.commit()
+    
+    return order
+
+@router.post("/webhook")
+async def razorpay_webhook(request: Request, db: Session = Depends(get_db)):
+    # 1. READ & VERIFY SIGNATURE
     signature = request.headers.get("X-Razorpay-Signature")
     body = await request.body()
     
-    try:
-        client.utility.verify_webhook_signature(
-            body.decode(), signature, WEBHOOK_SECRET
-        )
-    except SignatureVerificationError:
-        raise HTTPException(status_code=400, detail="Invalid Signature")
+    if not PaymentService.verify_webhook_signature(body, signature):
+        logger.error(f"Invalid signature from IP {request.client.host}")
+        raise HTTPException(400, "Invalid Signature")
 
-    data = await request.json()
-    event = data.get("event")
-
-    # 2. Handle Payment Captured
-    if event == "payment.captured":
-        payment_entity = data["payload"]["payment"]["entity"]
-        order_id = payment_entity["notes"]["internal_order_id"]
-        amount_paid = payment_entity["amount"] / 100 # Paisa to Rupee
+    # 2. PARSE EVENT
+    event = await request.json()
+    event_id = event.get("id")
+    
+    # 3. IDEMPOTENCY CHECK
+    # Check if this event_id was already processed in Redis/DB
+    if redis_client.get(f"evt_{event_id}"):
+        return {"status": "ignored", "reason": "duplicate"}
         
-        # 3. Update DB Transactionally
-        async with db.transaction():
-            invoice = await Invoice.get(order_id)
+    # Lock event
+    redis_client.setex(f"evt_{event_id}", 86400, "processing")
+
+    try:
+        # 4. HANDLE LOGIC
+        if event['event'] == 'payment.captured':
+            payload = event['payload']['payment']['entity']
+            await handle_success(db, payload)
             
-            # Record Split Payment Entry
-            await PaymentLog.create(
-                invoice_id=invoice.id,
-                mode="razorpay_upi",
-                amount=amount_paid,
-                reference_id=payment_entity["id"]
-            )
+        elif event['event'] == 'payment.failed':
+            await handle_failure(db, event['payload'])
             
-            # Check if fully paid
-            if invoice.total_paid + amount_paid >= invoice.total_amount:
-                invoice.status = "paid"
-                await invoice.save()
-                
-                # Trigger WhatsApp Receipt
-                send_whatsapp_receipt.delay(invoice.id)
-                
-    return {"status": "ok"}
+        return {"status": "ok"}
+        
+    except Exception as e:
+        logger.error(f"Webhook processing failed: {e}")
+        # Return 500 so Razorpay retries later
+        raise HTTPException(500, "Processing Error")
+
+async def handle_success(db, payment_entity):
+    order_id = payment_entity['order_id']
+    amount_paid = payment_entity['amount'] / 100
+    
+    # DB Transaction with Row Lock
+    invoice = db.query(Invoice).filter_by(razorpay_order_id=order_id).with_for_update().first()
+    
+    if invoice and invoice.status != 'paid':
+        invoice.amount_paid += amount_paid
+        invoice.balance_amount -= amount_paid
+        
+        if invoice.balance_amount <= 0:
+            invoice.status = 'paid'
+            invoice.balance_amount = 0
+            
+        # Log Transaction
+        db.add(Transaction(
+            invoice_id=invoice.id,
+            transaction_id=payment_entity['id'],
+            amount=amount_paid,
+            status='success',
+            method=payment_entity['method'] # card, upi, etc
+        ))
+        db.commit()
 `;
 
   const copyToClipboard = (text: string) => {
@@ -126,11 +234,11 @@ async def razorpay_webhook(request: Request):
                 GST Logic
             </button>
             <button
-                onClick={() => setActiveTab('payments')}
-                className={`px-4 py-2 rounded-md text-sm font-medium transition-all flex items-center gap-2 ${activeTab === 'payments' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
+                onClick={() => setActiveTab('razorpay')}
+                className={`px-4 py-2 rounded-md text-sm font-medium transition-all flex items-center gap-2 ${activeTab === 'razorpay' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
             >
                 <CreditCard size={16} />
-                Payments
+                Razorpay
             </button>
              <button
                 onClick={() => setActiveTab('commissions')}
@@ -202,37 +310,99 @@ async def razorpay_webhook(request: Request):
         </div>
       )}
 
-      {activeTab === 'payments' && (
+      {activeTab === 'razorpay' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 animate-in slide-in-from-right-4 fade-in duration-300">
-             <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
-                <h3 className="font-bold text-slate-800 mb-4">Split Payment & Webhooks</h3>
-                <p className="text-sm text-slate-600 mb-6">
-                    A single invoice can be settled using multiple modes (e.g., ₹500 Cash + ₹1000 UPI). 
-                    We use a <code className="bg-slate-100 px-1 rounded text-slate-800">payment_logs</code> table to track partial payments against an Invoice ID.
-                </p>
-                
-                <div className="flex items-center gap-4 bg-indigo-50 p-4 rounded-lg border border-indigo-100">
-                    <div className="w-10 h-10 rounded-full bg-white flex items-center justify-center text-indigo-600 shadow-sm">
-                        <CreditCard size={20} />
+             {/* Left Column: Implementation Guide */}
+             <div className="space-y-6">
+                 <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
+                    <h3 className="font-bold text-slate-800 mb-4 flex items-center gap-2">
+                        <CreditCard className="text-blue-600" />
+                        Implementation Strategy
+                    </h3>
+                    <p className="text-sm text-slate-600 mb-6">
+                        We use Razorpay's <strong>Orders API</strong> for consistency. We never rely on the frontend for payment success confirmation. All logic is driven by <strong>Webhooks</strong>.
+                    </p>
+                    
+                    <div className="flex flex-col gap-4">
+                        <div className="flex items-start gap-3 bg-slate-50 p-3 rounded-lg border border-slate-200">
+                            <RefreshCw className="text-orange-500 mt-1" size={16} />
+                            <div>
+                                <h4 className="font-bold text-slate-700 text-xs uppercase">1. Create Order</h4>
+                                <p className="text-xs text-slate-600">
+                                    Backend creates an order ID (<code>order_123</code>) mapped to the Invoice. This prevents tampering with the amount on the frontend.
+                                </p>
+                            </div>
+                        </div>
+                        <div className="flex items-start gap-3 bg-slate-50 p-3 rounded-lg border border-slate-200">
+                            <Server className="text-purple-500 mt-1" size={16} />
+                            <div>
+                                <h4 className="font-bold text-slate-700 text-xs uppercase">2. Capture via Webhook</h4>
+                                <p className="text-xs text-slate-600">
+                                    Razorpay server calls our <code>/webhook</code> URL. We verify the signature and update the DB status to 'Paid'.
+                                </p>
+                            </div>
+                        </div>
                     </div>
-                    <div>
-                        <h4 className="font-bold text-indigo-900 text-sm">Razorpay Integration</h4>
-                        <p className="text-xs text-indigo-700 mt-1">
-                            We rely on Webhooks rather than client-side success callbacks to ensure database consistency even if the user closes the browser immediately after payment.
-                        </p>
-                    </div>
-                </div>
+                 </div>
+
+                 <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
+                    <h3 className="font-bold text-slate-800 mb-4 flex items-center gap-2">
+                        <ShieldCheck className="text-green-600" />
+                        Security Checklist
+                    </h3>
+                    <ul className="space-y-3">
+                         <li className="flex items-start gap-2 text-xs text-slate-600">
+                            <Check size={14} className="text-green-500 mt-0.5" />
+                            <span><strong>Signature Verification:</strong> Mandatory HMAC-SHA256 check on all incoming webhooks.</span>
+                        </li>
+                        <li className="flex items-start gap-2 text-xs text-slate-600">
+                            <Check size={14} className="text-green-500 mt-0.5" />
+                            <span><strong>Idempotency:</strong> Redis Cache prevents processing the same webhook event twice (Retries).</span>
+                        </li>
+                        <li className="flex items-start gap-2 text-xs text-slate-600">
+                            <Check size={14} className="text-green-500 mt-0.5" />
+                            <span><strong>Atomic Updates:</strong> Database <code>FOR UPDATE</code> locks prevent race conditions during status updates.</span>
+                        </li>
+                        <li className="flex items-start gap-2 text-xs text-slate-600">
+                            <Check size={14} className="text-green-500 mt-0.5" />
+                            <span><strong>SSL/TLS:</strong> Webhook endpoint must be HTTPS.</span>
+                        </li>
+                    </ul>
+                 </div>
              </div>
 
-             <div className="bg-slate-900 rounded-xl border border-slate-800 overflow-hidden flex flex-col shadow-xl">
-                 <div className="bg-slate-950 p-3 border-b border-slate-800">
-                    <span className="text-xs font-mono text-slate-400 pl-2">webhook_handler.py</span>
-                </div>
-                 <div className="flex-1 overflow-auto p-6">
-                    <pre className="font-mono text-xs md:text-sm text-blue-200 leading-relaxed">
-                        {paymentWebhook}
-                    </pre>
-                </div>
+             {/* Right Column: Code */}
+             <div className="space-y-6">
+                {/* Service Code */}
+                <div className="bg-slate-900 rounded-xl border border-slate-800 overflow-hidden flex flex-col shadow-xl">
+                     <div className="bg-slate-950 p-3 border-b border-slate-800 flex justify-between items-center">
+                        <span className="text-xs font-mono text-slate-400 pl-2">razorpay_service.py</span>
+                        <button 
+                            onClick={() => copyToClipboard(razorpayServiceCode)}
+                            className="flex items-center gap-2 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 rounded text-xs text-white transition-colors border border-slate-700"
+                        >
+                            {copied ? <Check size={14} className="text-green-400" /> : <Copy size={14} />}
+                            {copied ? 'Copied' : 'Copy'}
+                        </button>
+                    </div>
+                     <div className="overflow-auto p-4 max-h-[300px]">
+                        <pre className="font-mono text-xs md:text-sm text-blue-200 leading-relaxed">
+                            {razorpayServiceCode}
+                        </pre>
+                    </div>
+                 </div>
+
+                 {/* Router Code */}
+                 <div className="bg-slate-900 rounded-xl border border-slate-800 overflow-hidden flex flex-col shadow-xl">
+                     <div className="bg-slate-950 p-3 border-b border-slate-800">
+                        <span className="text-xs font-mono text-slate-400 pl-2">router_implementation.py</span>
+                    </div>
+                     <div className="overflow-auto p-4 max-h-[300px]">
+                        <pre className="font-mono text-xs md:text-sm text-green-200 leading-relaxed">
+                            {razorpayRouterCode}
+                        </pre>
+                    </div>
+                 </div>
              </div>
         </div>
       )}
