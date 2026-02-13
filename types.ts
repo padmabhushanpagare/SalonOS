@@ -5,6 +5,7 @@ export enum ViewState {
   AUTH = 'AUTH',
   BOOKING = 'BOOKING',
   BILLING = 'BILLING',
+  STAFF = 'STAFF',
   SERVICES = 'SERVICES',
   DEPLOYMENT = 'DEPLOYMENT',
   CHAT = 'CHAT'
