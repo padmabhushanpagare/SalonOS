@@ -19,6 +19,7 @@ import { SubscriptionView } from './views/SubscriptionView';
 import { UiUxView } from './views/UiUxView';
 import { GtmView } from './views/GtmView';
 import { BackendStructureView } from './views/BackendStructureView';
+import { ApiSpecView } from './views/ApiSpecView';
 
 const App: React.FC = () => {
   const [currentView, setCurrentView] = useState<ViewState>(ViewState.OVERVIEW);
@@ -28,6 +29,7 @@ const App: React.FC = () => {
       case ViewState.OVERVIEW: return <OverviewView />;
       case ViewState.ARCHITECTURE: return <ArchitectureView />;
       case ViewState.BACKEND_STRUCTURE: return <BackendStructureView />;
+      case ViewState.API_SPEC: return <ApiSpecView />;
       case ViewState.UI_UX: return <UiUxView />;
       case ViewState.AUTH: return <AuthView />;
       case ViewState.SUBSCRIPTION: return <SubscriptionView />;
