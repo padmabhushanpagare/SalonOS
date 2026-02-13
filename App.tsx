@@ -17,6 +17,7 @@ import { AnalyticsView } from './views/AnalyticsView';
 import { MultiBranchView } from './views/MultiBranchView';
 import { SubscriptionView } from './views/SubscriptionView';
 import { UiUxView } from './views/UiUxView';
+import { GtmView } from './views/GtmView';
 
 const App: React.FC = () => {
   const [currentView, setCurrentView] = useState<ViewState>(ViewState.OVERVIEW);
@@ -29,6 +30,7 @@ const App: React.FC = () => {
       case ViewState.AUTH: return <AuthView />;
       case ViewState.SUBSCRIPTION: return <SubscriptionView />;
       case ViewState.MULTI_BRANCH: return <MultiBranchView />;
+      case ViewState.GTM: return <GtmView />;
       case ViewState.BOOKING: return <BookingView />;
       case ViewState.BILLING: return <BillingView />;
       case ViewState.STAFF: return <StaffView />;
