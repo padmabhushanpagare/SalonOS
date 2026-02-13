@@ -1,5 +1,5 @@
 import React from 'react';
-import { LayoutDashboard, Network, Database, Server, Cpu, MessageSquareText, LockKeyhole, CalendarClock, ReceiptIndianRupee, Users, Package, HeartHandshake, PieChart, Store, CreditCard } from 'lucide-react';
+import { LayoutDashboard, Network, Database, Server, Cpu, MessageSquareText, LockKeyhole, CalendarClock, ReceiptIndianRupee, Users, Package, HeartHandshake, PieChart, Store, CreditCard, LayoutTemplate } from 'lucide-react';
 import { ViewState, NavItem } from '../types';
 
 interface SidebarProps {
@@ -10,6 +10,7 @@ interface SidebarProps {
 const navItems: NavItem[] = [
   { id: ViewState.OVERVIEW, label: 'Overview & Requirements', icon: <LayoutDashboard size={20} /> },
   { id: ViewState.ARCHITECTURE, label: 'High-Level Architecture', icon: <Network size={20} /> },
+  { id: ViewState.UI_UX, label: 'Frontend Blueprint', icon: <LayoutTemplate size={20} /> },
   { id: ViewState.AUTH, label: 'Auth & Security', icon: <LockKeyhole size={20} /> },
   { id: ViewState.SUBSCRIPTION, label: 'SaaS Subscription', icon: <CreditCard size={20} /> },
   { id: ViewState.MULTI_BRANCH, label: 'Multi-Branch Logic', icon: <Store size={20} /> },

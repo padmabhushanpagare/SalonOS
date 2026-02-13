@@ -7,6 +7,7 @@ export enum ViewState {
   AUTH = 'AUTH',
   SUBSCRIPTION = 'SUBSCRIPTION',
   MULTI_BRANCH = 'MULTI_BRANCH',
+  UI_UX = 'UI_UX',
   BOOKING = 'BOOKING',
   BILLING = 'BILLING',
   STAFF = 'STAFF',
