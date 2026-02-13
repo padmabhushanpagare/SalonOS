@@ -1,5 +1,5 @@
 import React from 'react';
-import { LayoutDashboard, Network, Database, Server, Cpu, MessageSquareText } from 'lucide-react';
+import { LayoutDashboard, Network, Database, Server, Cpu, MessageSquareText, LockKeyhole } from 'lucide-react';
 import { ViewState, NavItem } from '../types';
 
 interface SidebarProps {
@@ -10,6 +10,7 @@ interface SidebarProps {
 const navItems: NavItem[] = [
   { id: ViewState.OVERVIEW, label: 'Overview & Requirements', icon: <LayoutDashboard size={20} /> },
   { id: ViewState.ARCHITECTURE, label: 'High-Level Architecture', icon: <Network size={20} /> },
+  { id: ViewState.AUTH, label: 'Auth & Security', icon: <LockKeyhole size={20} /> },
   { id: ViewState.DATABASE, label: 'Database & Isolation', icon: <Database size={20} /> },
   { id: ViewState.SERVICES, label: 'Service Separation', icon: <Cpu size={20} /> },
   { id: ViewState.DEPLOYMENT, label: 'Deployment & Scaling', icon: <Server size={20} /> },

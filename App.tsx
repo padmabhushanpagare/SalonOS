@@ -7,6 +7,7 @@ import { DatabaseView } from './views/DatabaseView';
 import { ServicesView } from './views/ServicesView';
 import { DeploymentView } from './views/DeploymentView';
 import { ChatView } from './views/ChatView';
+import { AuthView } from './views/AuthView';
 
 const App: React.FC = () => {
   const [currentView, setCurrentView] = useState<ViewState>(ViewState.OVERVIEW);
@@ -15,6 +16,7 @@ const App: React.FC = () => {
     switch (currentView) {
       case ViewState.OVERVIEW: return <OverviewView />;
       case ViewState.ARCHITECTURE: return <ArchitectureView />;
+      case ViewState.AUTH: return <AuthView />;
       case ViewState.DATABASE: return <DatabaseView />;
       case ViewState.SERVICES: return <ServicesView />;
       case ViewState.DEPLOYMENT: return <DeploymentView />;
