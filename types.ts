@@ -1,3 +1,5 @@
+import React from 'react';
+
 export enum ViewState {
   OVERVIEW = 'OVERVIEW',
   ARCHITECTURE = 'ARCHITECTURE',
@@ -7,6 +9,7 @@ export enum ViewState {
   BILLING = 'BILLING',
   STAFF = 'STAFF',
   INVENTORY = 'INVENTORY',
+  MULTI_BRANCH = 'MULTI_BRANCH',
   CRM = 'CRM',
   ANALYTICS = 'ANALYTICS',
   SERVICES = 'SERVICES',
