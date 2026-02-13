@@ -20,6 +20,7 @@ import { UiUxView } from './views/UiUxView';
 import { GtmView } from './views/GtmView';
 import { BackendStructureView } from './views/BackendStructureView';
 import { ApiSpecView } from './views/ApiSpecView';
+import { BackgroundJobsView } from './views/BackgroundJobsView';
 
 const App: React.FC = () => {
   const [currentView, setCurrentView] = useState<ViewState>(ViewState.OVERVIEW);
@@ -42,6 +43,7 @@ const App: React.FC = () => {
       case ViewState.CRM: return <CRMView />;
       case ViewState.ANALYTICS: return <AnalyticsView />;
       case ViewState.DATABASE: return <DatabaseView />;
+      case ViewState.BACKGROUND_JOBS: return <BackgroundJobsView />;
       case ViewState.SERVICES: return <ServicesView />;
       case ViewState.DEPLOYMENT: return <DeploymentView />;
       case ViewState.CHAT: return <ChatView />;

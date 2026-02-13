@@ -1,5 +1,5 @@
 import React from 'react';
-import { LayoutDashboard, Network, Database, Server, Cpu, MessageSquareText, LockKeyhole, CalendarClock, ReceiptIndianRupee, Users, Package, HeartHandshake, PieChart, Store, CreditCard, LayoutTemplate, Rocket, FolderTree, FileJson } from 'lucide-react';
+import { LayoutDashboard, Network, Database, Server, Cpu, MessageSquareText, LockKeyhole, CalendarClock, ReceiptIndianRupee, Users, Package, HeartHandshake, PieChart, Store, CreditCard, LayoutTemplate, Rocket, FolderTree, FileJson, Workflow } from 'lucide-react';
 import { ViewState, NavItem } from '../types';
 
 interface SidebarProps {
@@ -23,6 +23,7 @@ const navItems: NavItem[] = [
   { id: ViewState.INVENTORY, label: 'Inventory & Stock', icon: <Package size={20} /> },
   { id: ViewState.CRM, label: 'CRM & Loyalty', icon: <HeartHandshake size={20} /> },
   { id: ViewState.ANALYTICS, label: 'Analytics & Reports', icon: <PieChart size={20} /> },
+  { id: ViewState.BACKGROUND_JOBS, label: 'Background Jobs', icon: <Workflow size={20} /> },
   { id: ViewState.SERVICES, label: 'Service Separation', icon: <Cpu size={20} /> },
   { id: ViewState.DEPLOYMENT, label: 'Deployment & Scaling', icon: <Server size={20} /> },
   { id: ViewState.GTM, label: 'Go-To-Market Strategy', icon: <Rocket size={20} /> },
