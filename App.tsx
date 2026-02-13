@@ -12,6 +12,8 @@ import { BookingView } from './views/BookingView';
 import { BillingView } from './views/BillingView';
 import { StaffView } from './views/StaffView';
 import { InventoryView } from './views/InventoryView';
+import { CRMView } from './views/CRMView';
+import { AnalyticsView } from './views/AnalyticsView';
 
 const App: React.FC = () => {
   const [currentView, setCurrentView] = useState<ViewState>(ViewState.OVERVIEW);
@@ -25,6 +27,8 @@ const App: React.FC = () => {
       case ViewState.BILLING: return <BillingView />;
       case ViewState.STAFF: return <StaffView />;
       case ViewState.INVENTORY: return <InventoryView />;
+      case ViewState.CRM: return <CRMView />;
+      case ViewState.ANALYTICS: return <AnalyticsView />;
       case ViewState.DATABASE: return <DatabaseView />;
       case ViewState.SERVICES: return <ServicesView />;
       case ViewState.DEPLOYMENT: return <DeploymentView />;
