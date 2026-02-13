@@ -18,6 +18,7 @@ import { MultiBranchView } from './views/MultiBranchView';
 import { SubscriptionView } from './views/SubscriptionView';
 import { UiUxView } from './views/UiUxView';
 import { GtmView } from './views/GtmView';
+import { BackendStructureView } from './views/BackendStructureView';
 
 const App: React.FC = () => {
   const [currentView, setCurrentView] = useState<ViewState>(ViewState.OVERVIEW);
@@ -26,6 +27,7 @@ const App: React.FC = () => {
     switch (currentView) {
       case ViewState.OVERVIEW: return <OverviewView />;
       case ViewState.ARCHITECTURE: return <ArchitectureView />;
+      case ViewState.BACKEND_STRUCTURE: return <BackendStructureView />;
       case ViewState.UI_UX: return <UiUxView />;
       case ViewState.AUTH: return <AuthView />;
       case ViewState.SUBSCRIPTION: return <SubscriptionView />;
